@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -29,14 +28,15 @@ import (
 )
 
 const (
-	DefaultHost       = "robinfrontend-pa.googleapis.com"
-	BundleID          = "com.google.GeminiMacOS"
-	AppVersion        = "1.138.0.1315"
-	PathRegister      = "/assistant.mobile.robin.notify.GeminiNotifyService/RegisterDevice"
-	PathUnregister    = "/assistant.mobile.robin.notify.GeminiNotifyService/UnregisterDevice"
-	PathListDevices   = "/assistant.mobile.robin.notify.GeminiNotifyService/ListDevices"
-	PathExecuteTools  = "/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools"
-	PathPresence      = "/assistant.mobile.robin.RobinService/ReportClientPresence"
+	maxRPCPayloadBytes = 64 << 20
+	DefaultHost        = "robinfrontend-pa.googleapis.com"
+	BundleID           = "com.google.GeminiMacOS"
+	AppVersion         = "1.138.0.1315"
+	PathRegister       = "/assistant.mobile.robin.notify.GeminiNotifyService/RegisterDevice"
+	PathUnregister     = "/assistant.mobile.robin.notify.GeminiNotifyService/UnregisterDevice"
+	PathListDevices    = "/assistant.mobile.robin.notify.GeminiNotifyService/ListDevices"
+	PathExecuteTools   = "/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools"
+	PathPresence       = "/assistant.mobile.robin.RobinService/ReportClientPresence"
 )
 
 // ttlCallCache는 단일 값에 대한 짧은 TTL 캐시와 동시 호출(in-flight) 병합을 제공한다.
@@ -81,14 +81,16 @@ func (tc *ttlCallCache[T]) GetOrDo(ctx context.Context, ttl time.Duration, fn fu
 		val, err := fn(runCtx)
 
 		tc.mu.Lock()
-		if err == nil {
+		if err == nil && tc.inFlight == fl {
 			tc.val = val
 			tc.hasVal = true
 			tc.cachedAt = time.Now()
 		}
 		fl.val = val
 		fl.err = err
-		tc.inFlight = nil
+		if tc.inFlight == fl {
+			tc.inFlight = nil
+		}
 		tc.mu.Unlock()
 		close(fl.done)
 	}()
@@ -106,6 +108,9 @@ func (tc *ttlCallCache[T]) Invalidate() {
 	tc.mu.Lock()
 	tc.hasVal = false
 	tc.cachedAt = time.Time{}
+	// Existing callers may finish, but cannot repopulate the invalidated cache
+	// or make callers after a mutation join their stale request.
+	tc.inFlight = nil
 	tc.mu.Unlock()
 }
 
@@ -124,23 +129,25 @@ type Client struct {
 	userStatusCache  ttlCallCache[*proto.UserStatusResult]
 	userProfileCache ttlCallCache[*UserProfile]
 	devicesCache     ttlCallCache[[]proto.RegisteredDeviceSummary]
+	termsCache       ttlCallCache[*proto.TermsOfService]
 }
 
 func NewClient(cfg *config.Config, authMgr *auth.Manager, executor *tools.Executor, mcpReg *mcp.Registry) *Client {
-	tr := &http2.Transport{
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{
 			ServerName: DefaultHost,
 			NextProtos: []string{"h2"},
 			MinVersion: tls.VersionTLS12,
 		},
-		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-			d := &tls.Dialer{Config: cfg}
-			return d.DialContext(ctx, network, addr)
-		},
-		ReadIdleTimeout: 30 * time.Second,
-		PingTimeout:     15 * time.Second,
+		ForceAttemptHTTP2: true,
+	}
+	if h2, err := http2.ConfigureTransports(tr); err == nil {
+		h2.ReadIdleTimeout = 30 * time.Second
+		h2.PingTimeout = 15 * time.Second
 	}
 	sharedHTTPTransport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     90 * time.Second,
@@ -237,7 +244,7 @@ func ReadGRPCFrame(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	length := binary.BigEndian.Uint32(hdr[1:5])
-	if length > 64*1024*1024 {
+	if length > maxRPCPayloadBytes {
 		return nil, fmt.Errorf("비정상적으로 큰 gRPC 프레임 길이: %d", length)
 	}
 	buf := make([]byte, length)
@@ -247,26 +254,32 @@ func ReadGRPCFrame(r io.Reader) ([]byte, error) {
 	if hdr[0] == 1 {
 		if gr, err := gzip.NewReader(bytes.NewReader(buf)); err == nil {
 			defer gr.Close()
-			if decomp, err := io.ReadAll(gr); err == nil {
-				return decomp, nil
-			}
+			return readBoundedPayload(gr, maxRPCPayloadBytes)
 		}
 		if zr, err := zlib.NewReader(bytes.NewReader(buf)); err == nil {
 			defer zr.Close()
-			if decomp, err := io.ReadAll(zr); err == nil {
-				return decomp, nil
-			}
+			return readBoundedPayload(zr, maxRPCPayloadBytes)
 		}
 		fr := flate.NewReader(bytes.NewReader(buf))
 		defer fr.Close()
-		if decomp, err := io.ReadAll(fr); err == nil {
-			return decomp, nil
-		}
-		return nil, fmt.Errorf("압축된 gRPC 프레임 해제 실패 (len=%d, hex=%x)", len(buf), buf)
+		return readBoundedPayload(fr, maxRPCPayloadBytes)
 	} else if hdr[0] != 0 {
 		return nil, fmt.Errorf("알 수 없는 gRPC 프레임 플래그: %d", hdr[0])
 	}
 	return buf, nil
+}
+
+// Bound the decompressed size too: a small frame can expand far beyond its
+// compressed length. Never include payloads in errors or normal logs.
+func readBoundedPayload(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("RPC payload read failed: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("RPC payload exceeds %d byte limit", limit)
+	}
+	return data, nil
 }
 
 // invokeUnary는 HTTP/2 gRPC Unary 호출을 수행하고 실패 시 OnePlatform HTTP/Protobuf(/$rpc/...)로 폴백한다.
@@ -351,7 +364,10 @@ func (c *Client) invokeUnaryOnce(ctx context.Context, rpcPath string, reqPayload
 		return nil, false, fmt.Errorf("gRPC 및 OnePlatform 호출 실패 (%s): %w", rpcPath, err)
 	}
 	defer fbResp.Body.Close()
-	body, _ := io.ReadAll(fbResp.Body)
+	body, err := readBoundedPayload(fbResp.Body, maxRPCPayloadBytes)
+	if err != nil {
+		return nil, false, err
+	}
 	if fbResp.StatusCode == http.StatusUnauthorized {
 		return nil, true, fmt.Errorf("RPC %s 인증 실패 (HTTP 401): %s", rpcPath, string(body))
 	}
@@ -536,21 +552,21 @@ func (c *Client) ExecuteRemoteToolsSessionWithHooks(ctx context.Context, session
 
 		switch outcome {
 		case streamNoActiveSession:
-			fmt.Printf("[robin] 서버 활성 세션 종료 확인 -> 세션 루프 종료 (routing_key=%s)\n", sessionRoutingKey)
+			fmt.Printf("[robin] 서버 활성 세션 종료 확인 -> 세션 루프 종료\n")
 			return nil
 		case streamRenewAcrossTurns:
 			errorAttempt = 0
 			if !hadToolCalls {
 				idleRenewals++
 				if idleRenewals > maxIdleRenewals {
-					fmt.Printf("[robin] 장시간 유휴 세션 대기 종료 -> 다음 신호 대기 (routing_key=%s)\n", sessionRoutingKey)
+					fmt.Printf("[robin] 장시간 유휴 세션 대기 종료 -> 다음 신호 대기\n")
 					return nil
 				}
 			}
 			if hooks.OnIdle != nil {
 				hooks.OnIdle(true)
 			}
-			fmt.Printf("[robin] 멀티턴 세션 유지를 위해 스트림 재연결 대기 (routing_key=%s, idle=%d/%d)\n", sessionRoutingKey, idleRenewals, maxIdleRenewals)
+			fmt.Printf("[robin] 멀티턴 세션 유지를 위해 스트림 재연결 대기 (idle=%d/%d)\n", idleRenewals, maxIdleRenewals)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -559,11 +575,11 @@ func (c *Client) ExecuteRemoteToolsSessionWithHooks(ctx context.Context, session
 			continue
 		default:
 			if grpcStatus == "5" { // NOT_FOUND: 서버 세션 만료
-				fmt.Printf("[robin] 서버 세션 만료(NOT_FOUND) -> 세션 루프 종료 (routing_key=%s)\n", sessionRoutingKey)
+				fmt.Printf("[robin] 서버 세션 만료(NOT_FOUND) -> 세션 루프 종료\n")
 				return nil
 			}
 			if grpcStatus == "8" && currentToken != "" { // RESOURCE_EXHAUSTED: routing_token 폐기 후 재시도
-				fmt.Printf("[robin] RESOURCE_EXHAUSTED 수신 -> routing_token 제외 후 재연결 (routing_key=%s)\n", sessionRoutingKey)
+				fmt.Printf("[robin] RESOURCE_EXHAUSTED 수신 -> routing_token 제외 후 재연결\n")
 				currentToken = ""
 			}
 			errorAttempt++
@@ -644,7 +660,7 @@ func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKe
 		return streamError, false, "16", fmt.Errorf("ExecuteRemoteTools HTTP 401 (토큰 갱신 후 재시도)")
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readBoundedPayload(resp.Body, 64<<10)
 		return streamError, false, "", fmt.Errorf("ExecuteRemoteTools HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -666,7 +682,7 @@ func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKe
 		}
 		rolloverTriggered = true
 		stateMu.Unlock()
-		fmt.Printf("[robin] 240초 선제적 스트림 롤오버 워치독 작동 -> 스트림 갱신 (routing_key=%s)\n", sessionRoutingKey)
+		fmt.Printf("[robin] 240초 선제적 스트림 롤오버 워치독 작동 -> 스트림 갱신\n")
 		_ = resp.Body.Close()
 	})
 	defer rolloverTimer.Stop()
@@ -721,7 +737,7 @@ func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKe
 		}
 
 		if ev.ConnectAck {
-			fmt.Printf("[robin] 원격 세션 연결 응답 (connected=%v, session_id=%s)\n", ev.Connected, ev.SessionID)
+			fmt.Printf("[robin] 원격 세션 연결 응답 (connected=%v)\n", ev.Connected)
 			if !ev.Connected {
 				return streamNoActiveSession, hadToolCalls, "0", nil
 			}
@@ -755,7 +771,7 @@ func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKe
 
 			var results []proto.FunctionResponseInput
 			for i, fc := range ev.FunctionCalls {
-				fmt.Printf("[robin] 도구 실행 요청: %s (id=%s, args=%v)\n", fc.Name, fc.ID, fc.Args)
+				fmt.Printf("[robin] 도구 실행 요청: %s\n", fc.Name)
 				startedAt := time.Now()
 				argsBrief := summarizeToolArgs(fc.Args)
 				if hooks.OnToolEvent != nil {
@@ -777,7 +793,7 @@ func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKe
 				var errMsg string
 				if errVal, ok := callResp.Response["error"]; ok {
 					errMsg = fmt.Sprintf("%v", errVal)
-					fmt.Printf("[robin] 도구 실행 오류 (%s): %v\n", fc.Name, errVal)
+					fmt.Printf("[robin] 도구 실행 오류 (%s)\n", fc.Name)
 				}
 				if hooks.OnToolEvent != nil {
 					phase := "finished"
@@ -838,13 +854,13 @@ func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKe
 				hooks.OnToolCallEnd()
 			}
 			if deferred {
-				fmt.Printf("[robin] 지연된 240초 롤오버 실행 -> 스트림 갱신 (routing_key=%s)\n", sessionRoutingKey)
+				fmt.Printf("[robin] 지연된 240초 롤오버 실행 -> 스트림 갱신\n")
 				return streamRenewAcrossTurns, hadToolCalls, "0", nil
 			}
 		}
 
 		if ev.SessionComplete {
-			fmt.Printf("[robin] 턴 도구 실행 완료 수신 (conversation_id=%s) -> 다음 턴 대비 스트림 갱신\n", ev.ConversationID)
+			fmt.Printf("[robin] 턴 도구 실행 완료 수신 -> 다음 턴 대비 스트림 갱신\n")
 			if hooks.OnToolEvent != nil {
 				sid := ev.ConversationID
 				if sid == "" {

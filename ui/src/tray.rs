@@ -133,6 +133,8 @@ impl TraySnapshot {
         if !self.current_tool.is_empty() {
             return if self.locale.is_en() {
                 format!("Running tool: {}", self.current_tool)
+            } else if self.locale.is_zh() {
+                format!("正在执行工具：{}", self.current_tool)
             } else {
                 format!("도구 실행 중: {}", self.current_tool)
             };
@@ -153,6 +155,8 @@ impl TraySnapshot {
         if self.is_streaming {
             if self.locale.is_en() {
                 format!("{base} · Responding...")
+            } else if self.locale.is_zh() {
+                format!("{base} · 正在回答…")
             } else {
                 format!("{base} · 응답 생성 중...")
             }

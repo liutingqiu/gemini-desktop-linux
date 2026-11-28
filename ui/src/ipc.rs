@@ -1,4 +1,4 @@
-use iced::futures::{Stream, StreamExt};
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::stream;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -729,6 +729,31 @@ pub enum StreamEvent {
     Error(String),
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct TermsSection {
+    pub heading: String,
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TermsOfService {
+    pub version: i32,
+    pub version_number: i32,
+    pub language: String,
+    pub title: String,
+    pub intro: String,
+    #[serde(default)]
+    pub sections: Vec<TermsSection>,
+    pub short_text: String,
+    pub privacy_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TermsReview {
+    pub terms: TermsOfService,
+    pub review_token: String,
+}
+
 fn url_encode_query(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
@@ -747,11 +772,27 @@ const MAX_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
 const IPC_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const IPC_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-async fn connect_unix_with_timeout(path: &std::path::Path) -> Result<UnixStream, String> {
-    tokio::time::timeout(IPC_CONNECT_TIMEOUT, UnixStream::connect(path))
-        .await
-        .map_err(|_| format!("데몬 소켓 연결 시간 초과 ({})", path.display()))?
-        .map_err(|e| format!("데몬 소켓 연결 실패 ({}): {e}", path.display()))
+async fn connect_with_retry(
+    mut resolve: impl FnMut() -> PathBuf,
+    timeout: std::time::Duration,
+) -> std::io::Result<(UnixStream, PathBuf)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut delay = std::time::Duration::from_millis(40);
+    loop {
+        let path = resolve();
+        match tokio::time::timeout_at(deadline, UnixStream::connect(&path)).await {
+            Ok(Ok(stream)) => return Ok((stream, path)),
+            Ok(Err(error)) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(std::io::ErrorKind::TimedOut.into()),
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        tokio::time::sleep(delay.min(remaining)).await;
+        delay = (delay * 2).min(std::time::Duration::from_millis(400));
+    }
 }
 
 async fn send_http_request(
@@ -759,24 +800,17 @@ async fn send_http_request(
     path: &str,
     body: Option<&[u8]>,
 ) -> Result<(u16, bool, Option<usize>, BufReader<UnixStream>), String> {
-    let sock = socket_path();
-    let mut stream = match connect_unix_with_timeout(&sock).await {
-        Ok(s) => {
-            cache_socket_path(&sock);
-            s
-        }
-        Err(first_err) => {
+    let mut first_attempt = true;
+    let (mut stream, sock) = connect_with_retry(|| {
+        if first_attempt {
+            first_attempt = false;
+            socket_path()
+        } else {
             invalidate_socket_path();
-            let fresh = resolve_socket_path();
-            if fresh != sock {
-                let s = connect_unix_with_timeout(&fresh).await?;
-                cache_socket_path(&fresh);
-                s
-            } else {
-                return Err(first_err);
-            }
+            resolve_socket_path()
         }
-    };
+    }, IPC_CONNECT_TIMEOUT).await.map_err(|e| crate::i18n::localized!("데몬 소켓 연결 실패: {e}", "Daemon socket connection failed: {e}", "连接后台服务套接字失败：{e}"))?;
+    cache_socket_path(&sock);
 
     let payload = body.unwrap_or(&[]);
     let mut req = format!(
@@ -793,29 +827,29 @@ async fn send_http_request(
     stream
         .write_all(req.as_bytes())
         .await
-        .map_err(|e| format!("요청 헤더 전송 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("요청 헤더 전송 실패: {e}", "Failed to send request headers: {e}", "发送请求头失败：{e}"))?;
     if !payload.is_empty() {
         stream
             .write_all(payload)
             .await
-            .map_err(|e| format!("요청 본문 전송 실패: {e}"))?;
+            .map_err(|e| crate::i18n::localized!("요청 본문 전송 실패: {e}", "Failed to send request body: {e}", "发送请求正文失败：{e}"))?;
     }
     stream
         .flush()
         .await
-        .map_err(|e| format!("소켓 플러시 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("소켓 플러시 실패: {e}", "Failed to flush socket: {e}", "刷新套接字失败：{e}"))?;
 
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
     reader
         .read_line(&mut status_line)
         .await
-        .map_err(|e| format!("응답 상태 읽기 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("응답 상태 읽기 실패: {e}", "Failed to read response status: {e}", "读取响应状态失败：{e}"))?;
     let status: u16 = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| format!("잘못된 HTTP 상태 줄: {status_line}"))?;
+        .ok_or_else(|| crate::i18n::localized!("잘못된 HTTP 상태 줄: {status_line}", "Invalid HTTP status line: {status_line}", "无效的 HTTP 状态行：{status_line}"))?;
 
     let mut chunked = false;
     let mut content_len = None;
@@ -824,7 +858,7 @@ async fn send_http_request(
         let n = reader
             .read_line(&mut line)
             .await
-            .map_err(|e| format!("응답 헤더 읽기 실패: {e}"))?;
+            .map_err(|e| crate::i18n::localized!("응답 헤더 읽기 실패: {e}", "Failed to read response headers: {e}", "读取响应头失败：{e}"))?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
@@ -854,43 +888,43 @@ async fn read_body_bytes(
             let n = reader
                 .read_line(&mut size_line)
                 .await
-                .map_err(|e| format!("chunk 크기 읽기 실패: {e}"))?;
+                .map_err(|e| crate::i18n::localized!("chunk 크기 읽기 실패: {e}", "Failed to read chunk size: {e}", "读取数据块大小失败：{e}"))?;
             if n == 0 {
                 break;
             }
             let hex = size_line.trim().split(';').next().unwrap_or("0");
             let sz = usize::from_str_radix(hex, 16)
-                .map_err(|e| format!("잘못된 chunk 크기 ({hex}): {e}"))?;
+                .map_err(|e| crate::i18n::localized!("잘못된 chunk 크기 ({hex}): {e}", "Invalid chunk size ({hex}): {e}", "无效的数据块大小（{hex}）：{e}"))?;
             if sz == 0 {
                 let mut trail = String::new();
                 let _ = reader.read_line(&mut trail).await;
                 break;
             }
             if sz > MAX_HTTP_BODY_BYTES || out.len().saturating_add(sz) > MAX_HTTP_BODY_BYTES {
-                return Err(format!("응답 본문이 최대 허용 크기({MAX_HTTP_BODY_BYTES}B)를 초과했습니다"));
+                return Err(crate::i18n::localized!("응답 본문이 최대 허용 크기({MAX_HTTP_BODY_BYTES}B)를 초과했습니다", "Response exceeds maximum size ({MAX_HTTP_BODY_BYTES}B)", "响应超过最大允许大小（{MAX_HTTP_BODY_BYTES} 字节）"));
             }
             let mut buf = vec![0u8; sz];
             reader
                 .read_exact(&mut buf)
                 .await
-                .map_err(|e| format!("chunk 본문 읽기 실패: {e}"))?;
+                .map_err(|e| crate::i18n::localized!("chunk 본문 읽기 실패: {e}", "Failed to read chunk body: {e}", "读取数据块正文失败：{e}"))?;
             out.extend_from_slice(&buf);
             let mut crlf = [0u8; 2];
             reader
                 .read_exact(&mut crlf)
                 .await
-                .map_err(|e| format!("chunk 종결 CRLF 읽기 실패: {e}"))?;
+                .map_err(|e| crate::i18n::localized!("chunk 종결 CRLF 읽기 실패: {e}", "Failed to read chunk terminator: {e}", "读取数据块结束符失败：{e}"))?;
         }
         Ok(out)
     } else if let Some(len) = content_len {
         if len > MAX_HTTP_BODY_BYTES {
-            return Err(format!("응답 본문이 최대 허용 크기({MAX_HTTP_BODY_BYTES}B)를 초과했습니다"));
+            return Err(crate::i18n::localized!("응답 본문이 최대 허용 크기({MAX_HTTP_BODY_BYTES}B)를 초과했습니다", "Response exceeds maximum size ({MAX_HTTP_BODY_BYTES}B)", "响应超过最大允许大小（{MAX_HTTP_BODY_BYTES} 字节）"));
         }
         let mut buf = vec![0u8; len];
         reader
             .read_exact(&mut buf)
             .await
-            .map_err(|e| format!("응답 본문 읽기 실패: {e}"))?;
+            .map_err(|e| crate::i18n::localized!("응답 본문 읽기 실패: {e}", "Failed to read response body: {e}", "读取响应正文失败：{e}"))?;
         Ok(buf)
     } else {
         let mut out = Vec::new();
@@ -898,11 +932,44 @@ async fn read_body_bytes(
         limited
             .read_to_end(&mut out)
             .await
-            .map_err(|e| format!("응답 본문 EOF 읽기 실패: {e}"))?;
+            .map_err(|e| crate::i18n::localized!("응답 본문 EOF 읽기 실패: {e}", "Failed to read response to EOF: {e}", "读取剩余响应失败：{e}"))?;
         if out.len() > MAX_HTTP_BODY_BYTES {
-            return Err(format!("응답 본문이 최대 허용 크기({MAX_HTTP_BODY_BYTES}B)를 초과했습니다"));
+            return Err(crate::i18n::localized!("응답 본문이 최대 허용 크기({MAX_HTTP_BODY_BYTES}B)를 초과했습니다", "Response exceeds maximum size ({MAX_HTTP_BODY_BYTES}B)", "响应超过最大允许大小（{MAX_HTTP_BODY_BYTES} 字节）"));
         }
         Ok(out)
+    }
+}
+
+pub fn is_terms_required(text: &str) -> bool {
+    text.contains("Before proceeding, please accept our terms of service")
+        || text.contains("Google 要求此账号先确认服务条款")
+        || text.contains("Google requires you to review and accept the terms")
+        || text.contains("Google 서비스 약관 동의가 필요합니다")
+}
+
+pub fn service_error_message(text: &str, locale: crate::i18n::Locale) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
+    let detail = parsed.as_ref().and_then(|v| v.get("error")?.as_str()).unwrap_or(text);
+    if is_terms_required(detail) {
+        return match locale {
+            crate::i18n::Locale::ZhCn => "Google 要求此账号先确认服务条款。请查看并确认后继续。",
+            crate::i18n::Locale::En => "Google requires you to review and accept the terms before continuing.",
+            crate::i18n::Locale::Ko => "Google 서비스 약관 동의가 필요합니다. 약관을 검토한 후 동의해 주세요.",
+        }.into();
+    }
+    if locale.is_zh() {
+        detail.replace("gRPC 오류", "gRPC 错误")
+    } else {
+        detail.into()
+    }
+}
+
+fn http_error_message(status: u16, text: &str, locale: crate::i18n::Locale) -> String {
+    let detail = service_error_message(text, locale);
+    if locale.is_zh() {
+        format!("HTTP {status}：{detail}")
+    } else {
+        format!("HTTP {status}: {detail}")
     }
 }
 
@@ -913,12 +980,12 @@ async fn request_bytes(method: &str, path: &str, body: Option<&[u8]>) -> Result<
         let bytes = read_body_bytes(chunked, content_len, &mut reader).await?;
         if status >= 400 {
             let text = String::from_utf8_lossy(&bytes);
-            return Err(format!("HTTP {status}: {text}"));
+            return Err(http_error_message(status, &text, crate::i18n::current_locale()));
         }
         Ok(bytes)
     })
     .await
-    .map_err(|_| format!("IPC 요청 시간 초과 ({method} {path})"))?
+    .map_err(|_| crate::i18n::localized!("IPC 요청 시간 초과 ({method} {path})", "IPC request timed out ({method} {path})", "IPC 请求超时（{method} {path}）"))?
 }
 
 async fn request_json<T: for<'de> Deserialize<'de>>(
@@ -927,11 +994,31 @@ async fn request_json<T: for<'de> Deserialize<'de>>(
     body: Option<&[u8]>,
 ) -> Result<T, String> {
     let bytes = request_bytes(method, path, body).await?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("JSON 파싱 실패: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| crate::i18n::localized!("JSON 파싱 실패: {e}", "Failed to parse JSON: {e}", "解析 JSON 失败：{e}"))
 }
 
 pub async fn health() -> Result<HealthResponse, String> {
     request_json("GET", "/health", None).await
+}
+
+pub async fn get_terms() -> Result<TermsReview, String> {
+    request_json("GET", "/v1/terms", None).await
+}
+
+pub async fn accept_terms(review: TermsReview) -> Result<(), String> {
+    let body = serde_json::to_vec(&serde_json::json!({
+        "confirmed": true,
+        "review_token": review.review_token,
+        "version": review.terms.version,
+        "version_number": review.terms.version_number,
+    })).map_err(|e| e.to_string())?;
+    #[derive(Deserialize)]
+    struct Acceptance { accepted: bool }
+    let result: Acceptance = request_json("POST", "/v1/terms/accept", Some(&body)).await?;
+    if !result.accepted {
+        return Err(crate::i18n::localized!("약관 동의가 확인되지 않았습니다", "Terms acceptance was not confirmed", "尚未确认条款接受成功"));
+    }
+    Ok(())
 }
 
 pub async fn get_profile() -> Result<UserProfile, String> {
@@ -1255,20 +1342,17 @@ impl LineBuffer {
     }
 }
 
-fn dispatch_chat_sse_event(
+async fn dispatch_chat_sse_event(
     ev: &str,
     data: &str,
     tx: &mut iced::futures::channel::mpsc::Sender<StreamEvent>,
     sent_terminal: &mut bool,
 ) -> bool {
     if ev == "error" {
-        let msg = serde_json::from_str::<serde_json::Value>(data)
-            .ok()
-            .and_then(|v| v.get("error")?.as_str().map(String::from))
-            .unwrap_or_else(|| data.to_string());
+        let msg = service_error_message(data, crate::i18n::current_locale());
         *sent_terminal = true;
-        let _ = tx.try_send(StreamEvent::Error(msg));
-        return true;
+        let _ = tx.send(StreamEvent::Error(msg)).await;
+        return false;
     }
     if let Ok(chunk) = serde_json::from_str::<ChatStreamChunk>(data) {
         let item = if ev == "done" {
@@ -1277,7 +1361,7 @@ fn dispatch_chat_sse_event(
         } else {
             StreamEvent::Chunk(Box::new(chunk))
         };
-        if tx.try_send(item).is_err() {
+        if tx.send(item).await.is_err() || *sent_terminal {
             return false;
         }
     }
@@ -1290,27 +1374,26 @@ pub fn stream_chat(req: ChatStreamRequest) -> impl Stream<Item = StreamEvent> {
         let body = match serde_json::to_vec(&req) {
             Ok(b) => b,
             Err(e) => {
-                let _ = tx.try_send(StreamEvent::Error(e.to_string()));
+                let _ = tx.send(StreamEvent::Error(e.to_string())).await;
                 return;
             }
         };
 
-        let (status, chunked, _content_len, mut reader) =
+        let (status, chunked, content_len, mut reader) =
             match send_http_request("POST", "/v1/chat/stream", Some(&body)).await {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = tx.try_send(StreamEvent::Error(e));
+                    let _ = tx.send(StreamEvent::Error(e)).await;
                     return;
                 }
             };
 
         if status >= 400 {
-            let mut rest = Vec::new();
-            let _ = reader.take(64 * 1024).read_to_end(&mut rest).await;
-            let _ = tx.try_send(StreamEvent::Error(format!(
-                "HTTP {status}: {}",
-                String::from_utf8_lossy(&rest)
-            )));
+            let error = match read_body_bytes(chunked, content_len, &mut reader).await {
+                Ok(rest) => http_error_message(status, &String::from_utf8_lossy(&rest), crate::i18n::current_locale()),
+                Err(err) => err,
+            };
+            let _ = tx.send(StreamEvent::Error(error)).await;
             return;
         }
 
@@ -1330,9 +1413,7 @@ pub fn stream_chat(req: ChatStreamRequest) -> impl Stream<Item = StreamEvent> {
                             Ok(v) => v,
                             Err(e) => {
                                 sent_terminal = true;
-                                let _ = tx.try_send(StreamEvent::Error(format!(
-                                    "SSE chunk 크기 파싱 실패 ({hex}): {e}"
-                                )));
+                                let _ = tx.send(StreamEvent::Error(crate::i18n::localized!("SSE chunk 크기 파싱 실패 ({hex}): {e}", "Failed to parse SSE chunk size ({hex}): {e}", "解析 SSE 数据块大小失败（{hex}）：{e}"))).await;
                                 break;
                             }
                         };
@@ -1341,32 +1422,28 @@ pub fn stream_chat(req: ChatStreamRequest) -> impl Stream<Item = StreamEvent> {
                         }
                         if sz > MAX_HTTP_BODY_BYTES {
                             sent_terminal = true;
-                            let _ = tx.try_send(StreamEvent::Error(
-                                "SSE chunk 크기가 최대 허용 한도를 초과했습니다".into(),
-                            ));
+                            let _ = tx.send(StreamEvent::Error(
+                                crate::i18n::pick(crate::i18n::current_locale(), "SSE chunk 크기가 최대 허용 한도를 초과했습니다", "SSE chunk exceeds maximum size").into(),
+                            )).await;
                             break;
                         }
                         let mut buf = vec![0u8; sz];
                         if let Err(e) = reader.read_exact(&mut buf).await {
                             sent_terminal = true;
-                            let _ = tx.try_send(StreamEvent::Error(format!(
-                                "SSE chunk 읽기 실패: {e}"
-                            )));
+                            let _ = tx.send(StreamEvent::Error(crate::i18n::localized!("SSE chunk 읽기 실패: {e}", "Failed to read SSE chunk: {e}", "读取 SSE 数据块失败：{e}"))).await;
                             break;
                         }
                         let mut crlf = [0u8; 2];
                         if let Err(e) = reader.read_exact(&mut crlf).await {
                             sent_terminal = true;
-                            let _ = tx.try_send(StreamEvent::Error(format!(
-                                "SSE chunk 종결 CRLF 읽기 실패: {e}"
-                            )));
+                            let _ = tx.send(StreamEvent::Error(crate::i18n::localized!("SSE chunk 종결 CRLF 읽기 실패: {e}", "Failed to read SSE chunk terminator: {e}", "读取 SSE 数据块结束符失败：{e}"))).await;
                             break;
                         }
                         buf
                     }
                     Err(e) => {
                         sent_terminal = true;
-                        let _ = tx.try_send(StreamEvent::Error(format!("스트림 읽기 오류: {e}")));
+                        let _ = tx.send(StreamEvent::Error(crate::i18n::localized!("스트림 읽기 오류: {e}", "Stream read error: {e}", "读取响应流出错：{e}"))).await;
                         break;
                     }
                 }
@@ -1377,7 +1454,7 @@ pub fn stream_chat(req: ChatStreamRequest) -> impl Stream<Item = StreamEvent> {
                     Ok(_) => line,
                     Err(e) => {
                         sent_terminal = true;
-                        let _ = tx.try_send(StreamEvent::Error(format!("스트림 읽기 오류: {e}")));
+                        let _ = tx.send(StreamEvent::Error(crate::i18n::localized!("스트림 읽기 오류: {e}", "Stream read error: {e}", "读取响应流出错：{e}"))).await;
                         break;
                     }
                 }
@@ -1389,7 +1466,7 @@ pub fn stream_chat(req: ChatStreamRequest) -> impl Stream<Item = StreamEvent> {
                     if !cur_data.is_empty() {
                         let ev = std::mem::take(&mut cur_event);
                         let data = std::mem::take(&mut cur_data);
-                        if !dispatch_chat_sse_event(&ev, &data, &mut tx, &mut sent_terminal) {
+                        if !dispatch_chat_sse_event(&ev, &data, &mut tx, &mut sent_terminal).await {
                             return;
                         }
                     } else {
@@ -1420,14 +1497,14 @@ pub fn stream_chat(req: ChatStreamRequest) -> impl Stream<Item = StreamEvent> {
         if !cur_data.is_empty() {
             let ev = std::mem::take(&mut cur_event);
             let data = std::mem::take(&mut cur_data);
-            if !dispatch_chat_sse_event(&ev, &data, &mut tx, &mut sent_terminal) {
+            if !dispatch_chat_sse_event(&ev, &data, &mut tx, &mut sent_terminal).await {
                 return;
             }
         }
         if !sent_terminal {
-            let _ = tx.try_send(StreamEvent::Error(
-                "스트림이 완료 신호 없이 종료되었습니다".into(),
-            ));
+            let _ = tx.send(StreamEvent::Error(
+                crate::i18n::pick(crate::i18n::current_locale(), "스트림이 완료 신호 없이 종료되었습니다", "Stream ended without a completion signal").into(),
+            )).await;
         }
     })
     .boxed()
@@ -1521,6 +1598,69 @@ pub fn stream_remote_events() -> impl Stream<Item = RemoteEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::futures::FutureExt;
+
+    #[test]
+    fn daemon_socket_can_appear_after_the_ui_starts() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let path = std::env::temp_dir().join(format!("gemini-ipc-startup-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let server_path = path.clone();
+            let server = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let listener = tokio::net::UnixListener::bind(server_path).unwrap();
+                let _ = listener.accept().await.unwrap();
+            });
+            let result = connect_with_retry(|| path.clone(), std::time::Duration::from_secs(2)).await;
+            assert!(result.is_ok());
+            server.await.unwrap();
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn missing_daemon_retry_has_a_deadline() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let path = std::env::temp_dir().join(format!("gemini-ipc-missing-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let result = connect_with_retry(|| path.clone(), std::time::Duration::from_millis(25)).await;
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        });
+    }
+
+    #[test]
+    fn chinese_service_errors_explain_terms_and_preserve_other_details() {
+        use crate::i18n::Locale;
+        let terms = "gRPC 오류: Before proceeding, please accept our terms of service.";
+        let zh = http_error_message(502, terms, Locale::ZhCn);
+        assert!(zh.contains("Google 要求此账号先确认服务条款"));
+        assert!(zh.contains("HTTP 502"));
+        assert_eq!(http_error_message(403, "Permission denied", Locale::ZhCn), "HTTP 403：Permission denied");
+        assert!(is_terms_required(&http_error_message(502, terms, Locale::En)));
+    }
+
+    #[test]
+    fn terms_detection_survives_http_and_sse_localization() {
+        use crate::i18n::Locale;
+        let raw = r#"{"error":"ProcessQuery gRPC 오류 (status=9, msg=Before proceeding, please accept our terms of service.)"}"#;
+        for locale in [Locale::En, Locale::Ko, Locale::ZhCn] {
+            assert!(is_terms_required(&service_error_message(raw, locale)));
+            assert!(is_terms_required(&http_error_message(502, raw, locale)));
+        }
+        assert!(!is_terms_required("permission denied"));
+    }
+
+    #[test]
+    fn sse_error_is_terminal_and_preserves_unknown_error_details() {
+        let (mut tx, mut rx) = iced::futures::channel::mpsc::channel(64);
+        let mut terminal = false;
+        assert!(!iced::futures::executor::block_on(dispatch_chat_sse_event("error", r#"{"error":"diagnostic 42"}"#, &mut tx, &mut terminal)));
+        assert!(terminal);
+        let Some(Some(StreamEvent::Error(message))) = rx.next().now_or_never() else {
+            panic!("missing terminal error");
+        };
+        assert_eq!(message, "diagnostic 42");
+    }
 
     #[test]
     fn url_encode_query_handles_korean_and_spaces() {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/desktopnotify"
 	"github.com/sam/gemini-remote-linux/internal/proto"
 	"github.com/sam/gemini-remote-linux/internal/robin"
 )
@@ -75,7 +75,7 @@ type UIPreferences struct {
 	SelectedModelID      string              `json:"selected_model_id,omitempty"`
 	ThinkingLevel        int32               `json:"thinking_level,omitempty"` // 0: 자동, 1: 낮음, 4: 보통, 2: 높음
 	ThemeMode            string              `json:"theme_mode,omitempty"`     // system, light, dark
-	Language             string              `json:"language,omitempty"`       // system, ko, en
+	Language             string              `json:"language,omitempty"`       // system, ko, en, zh-CN
 	PersonalIntelligence bool                `json:"personal_intelligence"`
 	CustomInstructions   string              `json:"custom_instructions,omitempty"`
 	CloseToTray          *bool               `json:"close_to_tray,omitempty"`
@@ -189,7 +189,7 @@ func (st *WorkspaceStore) PatchPreferences(patch map[string]any) (UIPreferences,
 	}
 	if v, ok := patch["language"].(string); ok {
 		switch v {
-		case "system", "ko", "en":
+		case "system", "ko", "en", "zh-CN":
 			st.prefs.Language = v
 		}
 	}
@@ -508,30 +508,15 @@ func (st *WorkspaceStore) RunScheduler(ctx context.Context, robinCli *robin.Clie
 					}, nil)
 					if err != nil {
 						st.RecordScheduleRun(t.ID, "", "오류: "+err.Error(), "", false)
-						notifyDesktopLocal("Gemini 예약 오류", t.Title)
+						desktopnotify.Send("", desktopnotify.ScheduleFailed, t.Title)
 						return
 					}
 					st.RecordScheduleRun(t.ID, final.ConversationID, "완료", final.Text, t.ScheduleType == "once")
-					notifyDesktopLocal("Gemini 예약 완료", t.Title)
+					desktopnotify.Send("", desktopnotify.ScheduleFinished, t.Title)
 				}()
 			}
 		}
 	}
-}
-
-func notifyDesktopLocal(title, body string) {
-	if os.Getenv("GEMINI_DISABLE_NOTIFICATIONS") == "1" {
-		return
-	}
-	bin, err := exec.LookPath("notify-send")
-	if err != nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = exec.CommandContext(ctx, bin, "--app-name=Gemini", title, body).Run()
-	}()
 }
 
 func (st *WorkspaceStore) collectDueSchedules(now time.Time) []ScheduledTask {

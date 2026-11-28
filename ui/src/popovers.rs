@@ -1094,17 +1094,23 @@ impl App {
                 let subtitle = if is_online {
                     if loc.is_en() {
                         format!("{local_prefix}Remote connected · {} tools", d.tool_count)
+                    } else if loc.is_zh() {
+                        format!("{local_prefix}远程已连接 · {} 个工具", d.tool_count)
                     } else {
                         format!("{local_prefix}원격 연결됨 · 도구 {}개", d.tool_count)
                     }
                 } else if d.remote_enabled {
                     if loc.is_en() {
                         format!("{local_prefix}Remote idle")
+                    } else if loc.is_zh() {
+                        format!("{local_prefix}远程待机")
                     } else {
                         format!("{local_prefix}원격 대기 중")
                     }
                 } else if loc.is_en() {
                     format!("{local_prefix}Remote off")
+                } else if loc.is_zh() {
+                    format!("{local_prefix}远程控制已关闭")
                 } else {
                     format!("{local_prefix}원격 제어 꺼짐")
                 };

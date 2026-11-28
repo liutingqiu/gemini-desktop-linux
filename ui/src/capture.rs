@@ -21,20 +21,20 @@ pub async fn capture_screen() -> Result<PathBuf, String> {
         match AsyncCommand::new("slurp").output().await {
             Ok(sel) => {
                 if !sel.status.success() {
-                    return Err("화면 캡처가 취소되었습니다".into());
+                    return Err(crate::i18n::pick(crate::i18n::current_locale(), "화면 캡처가 취소되었습니다", "Screen capture cancelled").into());
                 }
                 let geom = String::from_utf8_lossy(&sel.stdout).trim().to_string();
                 if geom.is_empty() {
-                    return Err("선택된 화면 영역이 없습니다".into());
+                    return Err(crate::i18n::pick(crate::i18n::current_locale(), "선택된 화면 영역이 없습니다", "No screen area selected").into());
                 }
                 let cap = AsyncCommand::new("grim")
                     .args(["-g", &geom, &out_path.to_string_lossy()])
                     .output()
                     .await
-                    .map_err(|e| format!("grim 실행 실패: {e}"))?;
+                    .map_err(|e| crate::i18n::localized!("grim 실행 실패: {e}", "Failed to run grim: {e}", "运行 grim 失败：{e}"))?;
                 if !cap.status.success() {
                     let err = String::from_utf8_lossy(&cap.stderr);
-                    return Err(format!("화면 캡처 실패: {}", err.trim()));
+                    return Err(crate::i18n::localized!("화면 캡처 실패: {}", "Screen capture failed: {}", "屏幕截图失败：{}", err.trim()));
                 }
                 return Ok(out_path);
             }
@@ -45,7 +45,7 @@ pub async fn capture_screen() -> Result<PathBuf, String> {
                         return Ok(out_path);
                     }
                     let err = String::from_utf8_lossy(&cap.stderr);
-                    return Err(format!("화면 캡처 실패: {}", err.trim()));
+                    return Err(crate::i18n::localized!("화면 캡처 실패: {}", "Screen capture failed: {}", "屏幕截图失败：{}", err.trim()));
                 }
             }
         }
@@ -66,13 +66,13 @@ pub async fn capture_screen() -> Result<PathBuf, String> {
             return Ok(out_path);
         }
         let err = String::from_utf8_lossy(&cap.stderr);
-        return Err(format!("화면 캡처 실패: {}", err.trim()));
+        return Err(crate::i18n::localized!("화면 캡처 실패: {}", "Screen capture failed: {}", "屏幕截图失败：{}", err.trim()));
     }
 
     Err(if is_wayland {
-        "화면 캡처 도구(grim/slurp)를 찾을 수 없습니다".into()
+        crate::i18n::pick(crate::i18n::current_locale(), "화면 캡처 도구(grim/slurp)를 찾을 수 없습니다", "Screen capture tools (grim/slurp) not found").into()
     } else {
-        "화면 캡처 도구(import 또는 scrot)를 찾을 수 없습니다".into()
+        crate::i18n::pick(crate::i18n::current_locale(), "화면 캡처 도구(import 또는 scrot)를 찾을 수 없습니다", "Screen capture tools (import or scrot) not found").into()
     })
 }
 
@@ -102,7 +102,7 @@ impl VoiceRecorder {
                     .stderr(Stdio::null())
                     .spawn()
             })
-            .map_err(|e| format!("마이크 녹음 시작 실패 (pw-record/arecord 확인 필요): {e}"))?;
+            .map_err(|e| crate::i18n::localized!("마이크 녹음 시작 실패 (pw-record/arecord 확인 필요): {e}", "Failed to start microphone recording (check pw-record/arecord): {e}", "无法开始录音（请检查 pw-record/arecord）：{e}"))?;
 
         Ok(Self { child, path })
     }
@@ -127,10 +127,10 @@ impl VoiceRecorder {
         let _ = self.child.wait();
 
         let meta = std::fs::metadata(&self.path)
-            .map_err(|e| format!("녹음 파일을 읽을 수 없습니다: {e}"))?;
+            .map_err(|e| crate::i18n::localized!("녹음 파일을 읽을 수 없습니다: {e}", "Unable to read recording: {e}", "无法读取录音文件：{e}"))?;
         if meta.len() <= 44 {
             let _ = std::fs::remove_file(&self.path);
-            return Err("녹음된 음성이 너무 짧습니다".into());
+            return Err(crate::i18n::pick(crate::i18n::current_locale(), "녹음된 음성이 너무 짧습니다", "Recording is too short").into());
         }
         Ok(self.path.clone())
     }

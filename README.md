@@ -1,6 +1,10 @@
 # gemini-desktop-linux
 
-[한국어 문서 (Korean)](./README.ko.md) · **[Project Homepage (gemini-desktop.ksyoon.com)](https://gemini-desktop.ksyoon.com/)**
+[简体中文](./README.zh-CN.md) · [한국어 (upstream documentation)](./README.ko.md) · [Upstream homepage](https://gemini-desktop.ksyoon.com/)
+
+This is a community fork of [KyongSik-Yoon/gemini-desktop-linux](https://github.com/KyongSik-Yoon/gemini-desktop-linux), based on `v0.2.1` (`30e2d6d`). It preserves the upstream MIT license and attribution. It is not affiliated with Google. The screenshots below are inherited from upstream, not captures of a signed-in user's account.
+
+The fork adds Simplified Chinese localization, UI-language desktop notifications, CJK fallback for Wayland window titles, proxy-aware backend connections, an explicit terms review flow, and focused startup, streaming, cache and payload-limit fixes. See [the fork notes](./docs/FORK_NOTES.md) and [security notes](./SECURITY.md).
 
 An unofficial **native Linux Gemini Desktop app (`gemini-ui`, Rust + `iced 0.14`)** and **remote PC execution daemon/CLI (`gemini-remote`, Go)** for Linux (Ubuntu, Arch, Fedora, Wayland/Hyprland, and X11).
 
@@ -32,7 +36,7 @@ Use the full Gemini Desktop experience natively on Linux — and connect your Li
   - **Chat & Tasks**: Incremental SSE streaming Markdown (GFM tables, syntax-highlighted code blocks, clickable URLs vs. citation chips, Canvas document/HTML previews), collapsible Thinking view, Chat/Task mode with remote PC targeting, temporary chat, model & thinking-level picker (`Low` / `Medium` / `High`), `+` tools popover, and `@` connectors/MCP mentions
   - **Workspace Sections**: Library (deduplicated Canvas docs & generated image thumbnails), Image Studio, Scheduled Actions (cloud + local + recommended with desktop notifications), Student learning tools, Notebooks (top editor + source-to-chat binding), Gems hub, Video Studio, and Personalize
   - **Search, Navigation & Shortcuts**: Full title/body conversation search (`Ctrl+K`) with turn-jump scrolling, conversation pagination, new chat (`Ctrl+N`), sidebar toggle (`Ctrl+B`), and Settings (`Ctrl+,` or profile click)
-  - **Appearance & Language**: Automatic system/Omarchy Light & Dark theme following (plus manual override) and **English / Korean localization** (auto-detected from system locale, switchable anytime in Settings)
+  - **Appearance & Language**: Automatic system/Omarchy Light & Dark theme following (plus manual override) and **English / Korean / Simplified Chinese localization** (auto-detected from system locale, switchable anytime in Settings). Desktop notifications follow the saved UI language.
   - **Efficiency**: Zero idle redraws, `O(delta)` streaming Markdown updates, lazy-loaded thumbnails, and event-filtered input handling
 - **Remote Desktop Daemon & CLI (`gemini-remote`, Go 1.27+)**
   - Device registration, presence reporting, bidirectional streaming tool execution with automatic multi-turn session renewal, desktop notifications (`notify-send`), Google Drive attachment support, and `0600` Unix socket local IPC
@@ -43,26 +47,31 @@ Use the full Gemini Desktop experience natively on Linux — and connect your Li
 
 ## Requirements
 
-- **Daemon**: Go 1.27+
-- **Desktop GUI (`ui/`)**: Rust 1.85+ (`edition = "2024"`)
+- **Daemon**: Go 1.27.4+ (includes the HTTP standard-library security fix)
+- **Desktop GUI (`ui/`)**: current stable Rust (`edition = "2024"`); this fork is tested with Rust 1.100.1
+- **Linux GUI build dependencies**: C/C++ toolchain, `pkg-config`, Fontconfig and FreeType development headers. On Ubuntu/Debian: `sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype6-dev`
 - **Optional runtime tools** (for full GUI convenience):
   - Native file/folder picker: `xdg-desktop-portal`
   - Screen capture: `slurp` + `grim` (Wayland) or `import` / `scrot` (X11)
   - Voice input: `pw-record` (PipeWire) or `arecord` (ALSA)
   - Desktop notifications: `notify-send` (`libnotify`)
-  - Korean text rendering: `Noto Sans CJK KR` (or any CJK sans-serif system font)
+  - Chinese/Korean rendering: Noto CJK fonts (`fonts-noto-cjk` on Ubuntu/Debian)
 
 ## Install & Quick Start
 
 ### Clone & One-Command Install (Binaries + Desktop Launcher & Icon)
 
 ```bash
-git clone https://github.com/KyongSik-Yoon/gemini-desktop-linux.git
+git clone https://github.com/liutingqiu/gemini-desktop-linux.git
 cd gemini-desktop-linux
 ./install.sh
 ```
 
 `./install.sh` builds both `gemini-remote` and `gemini-ui` (release), installs them to `~/.local/bin/`, and registers the desktop launcher (`~/.local/share/applications/gemini-ui.desktop`), app icon (`~/.local/share/icons/hicolor/scalable/apps/gemini-ui.svg`), and `systemd` user service when configured.
+
+New configurations start with remote PC execution disabled. Existing explicit settings are preserved. Turn remote access on deliberately in Settings if you need it; review the allowed folders and capabilities first. If Google requires updated terms, the native app lets you read them and explicitly confirm. Login or a failed chat never accepts terms automatically.
+
+Proxy configuration uses `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. A systemd user service needs its own environment; shell variables alone do not configure an already running service. See the Chinese guide for an example.
 
 To remove installed binaries, desktop entry, icon, and systemd user service:
 

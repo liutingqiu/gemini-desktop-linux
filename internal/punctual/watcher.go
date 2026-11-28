@@ -263,7 +263,7 @@ func (w *Watcher) watchOnce(parentCtx context.Context, handler Handler) error {
 	if sid == "" {
 		return fmt.Errorf("ForwardChannel 응답에서 SID 추출 실패: %s", string(fwdBody))
 	}
-	fmt.Printf("[punctual] WebChannel 세션 연결됨 (gsessionid=%s, SID=%s)\n", gsessionID, sid)
+	fmt.Printf("[punctual] WebChannel 세션 연결됨\n")
 	w.setConnected(true)
 	defer w.setConnected(false)
 
@@ -480,9 +480,9 @@ func (w *Watcher) consumeBackChannel(handlerCtx context.Context, body io.ReadClo
 				if ev.RefreshDeviceStatus && ev.SessionRoutingKey == "" {
 					fmt.Printf("[punctual] 기기 상태 갱신 신호 수신 (remote_enabled=%v)\n", ev.RefreshRemoteEnabled)
 				} else if ev.IsClientSyncHint {
-					fmt.Printf("[punctual] 대화방 갱신 힌트 감지 (routing_key=%s)\n", ev.SessionRoutingKey)
+					fmt.Printf("[punctual] 대화방 갱신 힌트 감지\n")
 				} else {
-					fmt.Printf("[punctual] 원격 실행 트리거 확인 (routing_key=%s, task=%s)\n", ev.SessionRoutingKey, ev.ScheduledTaskName)
+					fmt.Printf("[punctual] 원격 실행 트리거 확인\n")
 				}
 				if ev.TargetDeviceID != "" && !strings.EqualFold(ev.TargetDeviceID, w.deviceID) {
 					continue

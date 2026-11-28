@@ -9,3 +9,12 @@ tokio = { version = "1", features = ["net", "io-util", "sync", "time", "process"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+# Winit's default ab_glyph titlebar renderer uses one font, without fallback.
+# Use FreeType/fontconfig fallback for mixed Latin/CJK Wayland window titles.
+[target.'cfg(target_os = "linux")'.dependencies]
+sctk-adwaita = { version = "0.10.1", default-features = false, features = ["crossfont"] }
+
+# Keep iced 0.14's renderer API while using the fixed LRU cache.
+[patch.crates-io]
+cryoglyph = { path = "vendor/cryoglyph" }

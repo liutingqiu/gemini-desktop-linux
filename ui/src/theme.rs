@@ -7,12 +7,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub fn font_regular() -> Font {
-    Font::with_name("Noto Sans CJK KR")
+    Font::with_name(ui_font_family())
+}
+
+fn ui_font_family() -> &'static str {
+    if crate::i18n::current_locale().is_zh() { "Noto Sans CJK SC" } else { "Noto Sans CJK KR" }
 }
 
 pub fn font_medium() -> Font {
     Font {
-        family: Family::Name("Noto Sans CJK KR"),
+        family: Family::Name(ui_font_family()),
         weight: Weight::Medium,
         ..Font::DEFAULT
     }
@@ -20,7 +24,7 @@ pub fn font_medium() -> Font {
 
 pub fn font_semibold() -> Font {
     Font {
-        family: Family::Name("Noto Sans CJK KR"),
+        family: Family::Name(ui_font_family()),
         weight: Weight::Semibold,
         ..Font::DEFAULT
     }
@@ -28,7 +32,7 @@ pub fn font_semibold() -> Font {
 
 pub fn font_bold() -> Font {
     Font {
-        family: Family::Name("Noto Sans CJK KR"),
+        family: Family::Name(ui_font_family()),
         weight: Weight::Bold,
         ..Font::DEFAULT
     }
@@ -143,6 +147,15 @@ impl AppTheme {
 
     /// 현재 UI 로케일에 맞게 테마 표시 이름을 반환한다.
     pub fn display_name(&self, locale: crate::i18n::Locale) -> String {
+        if locale.is_zh() {
+            return self.theme_name
+                .replace("라이트 (수동)", "浅色（手动）")
+                .replace("다크 (수동)", "深色（手动）")
+                .replace("시스템 · 다크", "系统 · 深色")
+                .replace("시스템 · 라이트", "系统 · 浅色")
+                .replace(" · 다크", " · 深色")
+                .replace(" · 라이트", " · 浅色");
+        }
         if !locale.is_en() {
             return self.theme_name.clone();
         }

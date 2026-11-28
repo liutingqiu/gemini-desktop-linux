@@ -2232,6 +2232,8 @@ impl<'p> GeminiMarkdownViewer<'p> {
         let meta_sub = if !lang_label.is_empty() && line_count > 0 {
             if loc.is_en() {
                 format!("Canvas · {} · {} lines", lang_label, line_count)
+            } else if loc.is_zh() {
+                format!("Canvas · {} · {} 行", lang_label, line_count)
             } else {
                 format!("Canvas · {} · {}줄", lang_label, line_count)
             }
@@ -2240,6 +2242,8 @@ impl<'p> GeminiMarkdownViewer<'p> {
         } else if line_count > 0 {
             if loc.is_en() {
                 format!("Canvas · {} lines", line_count)
+            } else if loc.is_zh() {
+                format!("Canvas · {} 行", line_count)
             } else {
                 format!("Canvas · {}줄", line_count)
             }

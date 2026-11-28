@@ -793,6 +793,8 @@ impl App {
                     Icon::MicOff.view(13.0, Color::WHITE),
                     text(if loc.is_en() {
                         format!("{}s", self.recording_seconds)
+                    } else if loc.is_zh() {
+                        format!("{} 秒", self.recording_seconds)
                     } else {
                         format!("{}초", self.recording_seconds)
                     })
@@ -1387,6 +1389,13 @@ impl App {
                             } else {
                                 format!("Used {n} tools")
                             }
+                        } else if loc.is_zh() {
+                            let n = visible_tools.len();
+                            if n == 1 {
+                                "已使用 1 个工具".into()
+                            } else {
+                                format!("已使用 {n} 个工具")
+                            }
                         } else {
                             format!("도구 {}건 사용", visible_tools.len())
                         }
@@ -1480,6 +1489,11 @@ impl App {
                                     text(if loc.is_en() {
                                         format!(
                                             "Running: {}{}",
+                                            self.remote_status.current_tool, args_part
+                                        )
+                                    } else if loc.is_zh() {
+                                        format!(
+                                            "正在执行：{}{}",
                                             self.remote_status.current_tool, args_part
                                         )
                                     } else {

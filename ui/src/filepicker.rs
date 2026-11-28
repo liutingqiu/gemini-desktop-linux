@@ -11,11 +11,11 @@ static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 pub async fn pick_files() -> Result<Vec<PathBuf>, String> {
     let conn = Connection::session()
         .await
-        .map_err(|e| format!("세션 D-Bus 연결 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("세션 D-Bus 연결 실패: {e}", "Failed to connect to session D-Bus: {e}", "连接会话 D-Bus 失败：{e}"))?;
 
     let unique = conn
         .unique_name()
-        .ok_or_else(|| "D-Bus 고유 이름을 가져올 수 없습니다".to_string())?
+        .ok_or_else(|| crate::i18n::pick(crate::i18n::current_locale(), "D-Bus 고유 이름을 가져올 수 없습니다", "Unable to obtain D-Bus unique name").to_string())?
         .as_str()
         .trim_start_matches(':')
         .replace('.', "_");
@@ -24,7 +24,7 @@ pub async fn pick_files() -> Result<Vec<PathBuf>, String> {
     let token = format!("gemini_ui_{}_{seq}", std::process::id());
     let req_path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
     let obj_path = ObjectPath::try_from(req_path.as_str())
-        .map_err(|e| format!("요청 객체 경로 생성 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("요청 객체 경로 생성 실패: {e}", "Failed to create request object path: {e}", "创建请求对象路径失败：{e}"))?;
 
     let req_proxy = Proxy::new(
         &conn,
@@ -33,12 +33,12 @@ pub async fn pick_files() -> Result<Vec<PathBuf>, String> {
         "org.freedesktop.portal.Request",
     )
     .await
-    .map_err(|e| format!("Portal Request 프록시 생성 실패: {e}"))?;
+    .map_err(|e| crate::i18n::localized!("Portal Request 프록시 생성 실패: {e}", "Failed to create portal request proxy: {e}", "创建桌面门户请求代理失败：{e}"))?;
 
     let mut response_stream = req_proxy
         .receive_signal("Response")
         .await
-        .map_err(|e| format!("Portal Response 시그널 구독 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("Portal Response 시그널 구독 실패: {e}", "Failed to subscribe to portal response: {e}", "订阅桌面门户响应失败：{e}"))?;
 
     let chooser = Proxy::new(
         &conn,
@@ -47,17 +47,17 @@ pub async fn pick_files() -> Result<Vec<PathBuf>, String> {
         "org.freedesktop.portal.FileChooser",
     )
     .await
-    .map_err(|e| format!("FileChooser 프록시 생성 실패: {e}"))?;
+    .map_err(|e| crate::i18n::localized!("FileChooser 프록시 생성 실패: {e}", "Failed to create file chooser proxy: {e}", "创建文件选择器代理失败：{e}"))?;
 
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
     options.insert("multiple", Value::from(true));
-    options.insert("accept_label", Value::from("첨부"));
+    options.insert("accept_label", Value::from(crate::i18n::pick(crate::i18n::current_locale(), "첨부", "Attach")));
 
     let _handle: zbus::zvariant::OwnedObjectPath = chooser
-        .call("OpenFile", &("", "첨부할 파일 선택", options))
+        .call("OpenFile", &("", crate::i18n::pick(crate::i18n::current_locale(), "첨부할 파일 선택", "Select files to attach"), options))
         .await
-        .map_err(|e| format!("파일 선택기 호출 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("파일 선택기 호출 실패: {e}", "Failed to open file chooser: {e}", "打开文件选择器失败：{e}"))?;
 
     let Some(signal) = response_stream.next().await else {
         return Ok(Vec::new());
@@ -66,7 +66,7 @@ pub async fn pick_files() -> Result<Vec<PathBuf>, String> {
     let (code, results): (u32, HashMap<String, OwnedValue>) = signal
         .body()
         .deserialize()
-        .map_err(|e| format!("파일 선택기 응답 파싱 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("파일 선택기 응답 파싱 실패: {e}", "Failed to parse file chooser response: {e}", "解析文件选择器响应失败：{e}"))?;
 
     if code != 0 {
         // 사용자가 취소한 경우 빈 목록 반환
@@ -92,11 +92,11 @@ pub async fn pick_files() -> Result<Vec<PathBuf>, String> {
 pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     let conn = Connection::session()
         .await
-        .map_err(|e| format!("세션 D-Bus 연결 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("세션 D-Bus 연결 실패: {e}", "Failed to connect to session D-Bus: {e}", "连接会话 D-Bus 失败：{e}"))?;
 
     let unique = conn
         .unique_name()
-        .ok_or_else(|| "D-Bus 고유 이름을 가져올 수 없습니다".to_string())?
+        .ok_or_else(|| crate::i18n::pick(crate::i18n::current_locale(), "D-Bus 고유 이름을 가져올 수 없습니다", "Unable to obtain D-Bus unique name").to_string())?
         .as_str()
         .trim_start_matches(':')
         .replace('.', "_");
@@ -105,7 +105,7 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     let token = format!("gemini_ui_dir_{}_{seq}", std::process::id());
     let req_path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
     let obj_path = ObjectPath::try_from(req_path.as_str())
-        .map_err(|e| format!("요청 객체 경로 생성 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("요청 객체 경로 생성 실패: {e}", "Failed to create request object path: {e}", "创建请求对象路径失败：{e}"))?;
 
     let req_proxy = Proxy::new(
         &conn,
@@ -114,12 +114,12 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
         "org.freedesktop.portal.Request",
     )
     .await
-    .map_err(|e| format!("Portal Request 프록시 생성 실패: {e}"))?;
+    .map_err(|e| crate::i18n::localized!("Portal Request 프록시 생성 실패: {e}", "Failed to create portal request proxy: {e}", "创建桌面门户请求代理失败：{e}"))?;
 
     let mut response_stream = req_proxy
         .receive_signal("Response")
         .await
-        .map_err(|e| format!("Portal Response 시그널 구독 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("Portal Response 시그널 구독 실패: {e}", "Failed to subscribe to portal response: {e}", "订阅桌面门户响应失败：{e}"))?;
 
     let chooser = Proxy::new(
         &conn,
@@ -128,18 +128,18 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
         "org.freedesktop.portal.FileChooser",
     )
     .await
-    .map_err(|e| format!("FileChooser 프록시 생성 실패: {e}"))?;
+    .map_err(|e| crate::i18n::localized!("FileChooser 프록시 생성 실패: {e}", "Failed to create file chooser proxy: {e}", "创建文件选择器代理失败：{e}"))?;
 
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
     options.insert("directory", Value::from(true));
     options.insert("multiple", Value::from(false));
-    options.insert("accept_label", Value::from("허용"));
+    options.insert("accept_label", Value::from(crate::i18n::pick(crate::i18n::current_locale(), "허용", "Allow")));
 
     let _handle: zbus::zvariant::OwnedObjectPath = chooser
-        .call("OpenFile", &("", "원격 제어에 허용할 폴더 선택", options))
+        .call("OpenFile", &("", crate::i18n::pick(crate::i18n::current_locale(), "원격 제어에 허용할 폴더 선택", "Select folder to allow for remote control"), options))
         .await
-        .map_err(|e| format!("폴더 선택기 호출 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("폴더 선택기 호출 실패: {e}", "Failed to open folder chooser: {e}", "打开文件夹选择器失败：{e}"))?;
 
     let Some(signal) = response_stream.next().await else {
         return Ok(None);
@@ -148,7 +148,7 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     let (code, results): (u32, HashMap<String, OwnedValue>) = signal
         .body()
         .deserialize()
-        .map_err(|e| format!("폴더 선택기 응답 파싱 실패: {e}"))?;
+        .map_err(|e| crate::i18n::localized!("폴더 선택기 응답 파싱 실패: {e}", "Failed to parse folder chooser response: {e}", "解析文件夹选择器响应失败：{e}"))?;
 
     if code != 0 {
         return Ok(None);

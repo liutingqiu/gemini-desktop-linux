@@ -603,6 +603,9 @@ impl App {
                     .spacing(8)
                     .align_y(Alignment::Center),
                     text(&self.profile.email).size(12.5).color(text_secondary),
+                    button(text(if loc.is_zh() { "查看 Google 服务条款" } else if loc.is_en() { "Review Google terms" } else { "Google 서비스 약관 검토" }).size(12))
+                        .on_press(Message::OpenTerms)
+                        .padding([4, 8]),
                     text(format!(
                         "{}: {} ({})",
                         pick(loc, "테마", "Theme"),
@@ -774,6 +777,7 @@ impl App {
                         lang_seg(LanguagePref::System),
                         lang_seg(LanguagePref::Ko),
                         lang_seg(LanguagePref::En),
+                        lang_seg(LanguagePref::ZhCn),
                     ]
                     .spacing(5),
                 ]
@@ -907,6 +911,8 @@ impl App {
                                 space::horizontal(),
                                 text(if loc.is_en() {
                                     format!("{pct}% used")
+                                } else if loc.is_zh() {
+                                    format!("已使用 {pct}%")
                                 } else {
                                     format!("{pct}% 사용")
                                 })
@@ -961,6 +967,8 @@ impl App {
                 accent,
                 if loc.is_en() {
                     format!("Running: {}", rs.current_tool)
+                } else if loc.is_zh() {
+                    format!("正在执行：{}", rs.current_tool)
                 } else {
                     format!("실행 중: {}", rs.current_tool)
                 },
@@ -1078,6 +1086,17 @@ impl App {
                     "connected"
                 } else {
                     "disconnected"
+                }
+            )
+        } else if loc.is_zh() {
+            format!(
+                "{} 个工具 · {} 个活跃会话 · Punctual {}",
+                rs.tool_count,
+                rs.active_sessions.len(),
+                if rs.punctual_connected {
+                    "已连接"
+                } else {
+                    "未连接"
                 }
             )
         } else {
@@ -1457,6 +1476,8 @@ impl App {
                         text(if d.remote_enabled {
                             if loc.is_en() {
                                 format!("Remote active · {} tools", d.tool_count)
+                            } else if loc.is_zh() {
+                                format!("远程控制已启用 · {} 个工具", d.tool_count)
                             } else {
                                 format!("원격 활성 · 도구 {}개", d.tool_count)
                             }

@@ -7,3 +7,26 @@ ui/target/
 *.test
 *.out
 .DS_Store
+
+# Local account data, diagnostics, build caches and downloaded app bundles.
+.env
+.env.*
+!.env.example
+**/config.json
+**/token.json
+**/ui_prefs.json
+**/notebooks.json
+**/schedules.json
+**/library.json
+*.log
+core
+core.*
+*.core
+*.dmp
+*.AppImage
+*.dmg
+*.deb
+*.rpm
+*.app/
+/work/
+/outputs/

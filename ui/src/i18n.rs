@@ -1,12 +1,46 @@
 use std::env;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// 사용자가 선택한 UI 언어 설정 (`system`, `ko`, `en`).
+#[path = "i18n/zh_cn.rs"]
+mod zh_cn;
+
+// Background IPC and native dialogs use the same language as the current UI.
+static CURRENT_LOCALE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_current_locale(locale: Locale) {
+    let value = match locale { Locale::Ko => 1, Locale::En => 2, Locale::ZhCn => 3 };
+    CURRENT_LOCALE.store(value, Ordering::Relaxed);
+}
+
+pub fn current_locale() -> Locale {
+    match CURRENT_LOCALE.load(Ordering::Relaxed) {
+        1 => Locale::Ko,
+        2 => Locale::En,
+        3 => Locale::ZhCn,
+        _ => Locale::from_env(),
+    }
+}
+
+// Literal templates keep Rust's compile-time checking of formatting arguments.
+macro_rules! localized {
+    ($ko:literal, $en:literal, $zh:literal $(, $arg:expr)* $(,)?) => {
+        match $crate::i18n::current_locale() {
+            $crate::i18n::Locale::Ko => format!($ko $(, $arg)*),
+            $crate::i18n::Locale::En => format!($en $(, $arg)*),
+            $crate::i18n::Locale::ZhCn => format!($zh $(, $arg)*),
+        }
+    };
+}
+pub(crate) use localized;
+
+/// Persisted UI language (`system`, `ko`, `en`, `zh-CN`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LanguagePref {
     #[default]
     System,
     Ko,
     En,
+    ZhCn,
 }
 
 /// 실제 렌더링에 적용되는 활성 로케일.
@@ -14,6 +48,7 @@ pub enum LanguagePref {
 pub enum Locale {
     Ko,
     En,
+    ZhCn,
 }
 
 impl LanguagePref {
@@ -22,6 +57,7 @@ impl LanguagePref {
             Self::System => "system",
             Self::Ko => "ko",
             Self::En => "en",
+            Self::ZhCn => "zh-CN",
         }
     }
 
@@ -29,6 +65,7 @@ impl LanguagePref {
         match s.trim().to_ascii_lowercase().as_str() {
             "ko" | "ko-kr" | "ko_kr" => Self::Ko,
             "en" | "en-us" | "en_us" => Self::En,
+            "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "zh-sg" => Self::ZhCn,
             _ => Self::System,
         }
     }
@@ -37,6 +74,7 @@ impl LanguagePref {
         match self {
             Self::Ko => Locale::Ko,
             Self::En => Locale::En,
+            Self::ZhCn => Locale::ZhCn,
             Self::System => Locale::from_env(),
         }
     }
@@ -46,6 +84,7 @@ impl LanguagePref {
             Self::System => t(locale, "시스템"),
             Self::Ko => "한국어",
             Self::En => "English",
+            Self::ZhCn => "简体中文",
         }
     }
 }
@@ -56,7 +95,7 @@ impl Locale {
         for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = env::var(key) {
                 let trimmed = val.trim();
-                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("C") || trimmed.eq_ignore_ascii_case("POSIX") {
+                if trimmed.is_empty() {
                     continue;
                 }
                 return Self::from_lang_tag(trimmed);
@@ -69,6 +108,8 @@ impl Locale {
         let lower = tag.trim().to_ascii_lowercase();
         if lower.starts_with("ko") {
             Self::Ko
+        } else if lower.starts_with("zh") {
+            Self::ZhCn
         } else {
             Self::En
         }
@@ -77,6 +118,10 @@ impl Locale {
     pub fn is_en(self) -> bool {
         matches!(self, Self::En)
     }
+
+    pub fn is_zh(self) -> bool {
+        matches!(self, Self::ZhCn)
+    }
 }
 
 /// 간단한 인라인 한·영 분기 헬퍼.
@@ -84,15 +129,21 @@ pub fn pick<'a>(locale: Locale, ko: &'a str, en: &'a str) -> &'a str {
     match locale {
         Locale::Ko => ko,
         Locale::En => en,
+        Locale::ZhCn => zh_cn::t(en),
     }
 }
 
 /// 한국어 기준 UI 문자열을 현재 로케일에 맞게 번역한다.
 /// `Locale::Ko`일 때는 추가 할당 없이 원문을 그대로 반환한다.
 pub fn t(locale: Locale, ko: &str) -> &str {
-    if !locale.is_en() {
+    if locale == Locale::Ko {
         return ko;
     }
+    let en = english(ko);
+    if locale.is_zh() { zh_cn::t(en) } else { en }
+}
+
+fn english(ko: &str) -> &str {
     match ko {
         // 공통 · 테마 · 언어 · 필터 · 기능 모드
         "시스템" => "System",
@@ -526,6 +577,11 @@ mod tests {
     fn language_pref_roundtrip_and_locale_detection() {
         assert_eq!(LanguagePref::from_str("ko"), LanguagePref::Ko);
         assert_eq!(LanguagePref::from_str("en"), LanguagePref::En);
+        for alias in ["zh", "zh-CN", "zh_cn", "zh-Hans", "zh-SG"] {
+            assert_eq!(LanguagePref::from_str(alias), LanguagePref::ZhCn);
+        }
+        assert_eq!(LanguagePref::from_str(LanguagePref::ZhCn.as_str()), LanguagePref::ZhCn);
+        assert_eq!(LanguagePref::ZhCn.resolve(), Locale::ZhCn);
         assert_eq!(LanguagePref::from_str("system"), LanguagePref::System);
         assert_eq!(LanguagePref::from_str(""), LanguagePref::System);
 
@@ -533,6 +589,8 @@ mod tests {
         assert_eq!(Locale::from_lang_tag("ko-KR"), Locale::Ko);
         assert_eq!(Locale::from_lang_tag("en_US.UTF-8"), Locale::En);
         assert_eq!(Locale::from_lang_tag("ja_JP.UTF-8"), Locale::En);
+        assert_eq!(Locale::from_lang_tag("zh_CN.UTF-8"), Locale::ZhCn);
+        assert_eq!(Locale::from_lang_tag("zh-Hans-CN"), Locale::ZhCn);
     }
 
     #[test]
@@ -543,5 +601,23 @@ mod tests {
         assert_eq!(t(Locale::En, "화면 테마"), "Appearance");
         assert_eq!(t(Locale::En, "언어"), "Language");
         assert_eq!(t(Locale::En, "허용 폴더"), "Allowed folders");
+    }
+
+    #[test]
+    fn chinese_navigation_settings_and_native_dialogs() {
+        for (ko, expected) in [
+            ("새 채팅", "新建对话"),
+            ("라이브러리", "资料库"),
+            ("언어", "语言"),
+            ("화면 테마", "外观"),
+            ("허용 폴더", "允许访问的文件夹"),
+            ("사용 가능한 모델을 불러오는 중...", "正在加载可用模型…"),
+        ] {
+            assert_eq!(t(Locale::ZhCn, ko), expected);
+        }
+        assert_eq!(pick(Locale::ZhCn, "첨부할 파일 선택", "Select files to attach"), "选择要添加的文件");
+        assert_eq!(pick(Locale::ZhCn, "종료", "Quit"), "退出");
+        assert_eq!(pick(Locale::ZhCn, "새 기능", "Future feature"), "Future feature");
+        assert_eq!(LanguagePref::ZhCn.label(Locale::En), "简体中文");
     }
 }

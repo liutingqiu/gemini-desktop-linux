@@ -1303,6 +1303,8 @@ impl App {
                 } else {
                     format!("{cnt} sources")
                 }
+            } else if loc.is_zh() {
+                format!("{cnt} 项资料")
             } else {
                 format!("출처 {cnt}개")
             };
@@ -1432,6 +1434,9 @@ impl App {
                     let s_word = if cnt == 1 { "source" } else { "sources" };
                     let c_word = if c_cnt == 1 { "chat" } else { "chats" };
                     format!("{cnt} {s_word} · {c_cnt} {c_word}")
+                } else if loc.is_zh() {
+                    let c_cnt = nb.conversation_ids.len();
+                    format!("{cnt} 项资料 · {c_cnt} 个对话")
                 } else {
                     format!("출처 {cnt}개 · 대화 {}개", nb.conversation_ids.len())
                 };
@@ -1528,6 +1533,12 @@ impl App {
         let sources_header = if loc.is_en() {
             format!(
                 "Source files ({} cloud / {} local)",
+                self.editing_notebook.source_count,
+                self.editing_notebook.sources.len()
+            )
+        } else if loc.is_zh() {
+            format!(
+                "资料文件（云端 {} 个 / 本地 {} 个）",
                 self.editing_notebook.source_count,
                 self.editing_notebook.sources.len()
             )
@@ -1851,6 +1862,8 @@ impl App {
         let list: Vec<String> = if bot.starters.is_empty() {
             vec![if loc.is_en() {
                 format!("Show me examples of how you can help me as {}.", bot.name)
+            } else if loc.is_zh() {
+                format!("请举例说明，你作为{}可以如何帮助我。", bot.name)
             } else {
                 format!(
                     "{} 역할로 어떤 도움을 받을 수 있는지 예시를 알려 주세요.",
@@ -2292,6 +2305,16 @@ fn localize_recommended_schedule<'a>(
 ) -> (&'a str, &'a str) {
     if locale.is_en() {
         return (title, desc);
+    }
+    if locale.is_zh() {
+        return match title.trim() {
+            "Organize my subscriptions" => ("整理订阅", "每周检查 Gmail，推荐可以取消的订阅服务。"),
+            "Recommend wellness tips" => ("推荐健康小贴士", "根据最新健康研究，整理每周健康资讯。"),
+            "Recommend local events" => ("推荐本地活动", "查找符合我兴趣的本地活动，并添加到日历。"),
+            "Draft email responses" => ("起草邮件回复", "检查并总结收件箱中的新邮件，起草回复。"),
+            "Create a work progress report" => ("生成工作进展报告", "根据日历和 Gmail 活动，编写每日工作总结。"),
+            _ => (title, desc),
+        };
     }
     match title.trim() {
         "Organize my subscriptions" => (

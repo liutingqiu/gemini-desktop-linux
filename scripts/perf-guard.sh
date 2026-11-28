@@ -99,9 +99,9 @@ if [[ "$RUN_FULL" -eq 1 ]]; then
   go vet ./...
   echo "[2/4] go test -race ./..."
   go test -race ./...
-  echo "[3/4] cargo test"
-  cargo test --manifest-path ui/Cargo.toml
-  echo "[4/4] cargo clippy --all-targets -- -D warnings"
-  cargo clippy --manifest-path ui/Cargo.toml --all-targets -- -D warnings
+  echo "[3/4] cargo test --release --locked"
+  cargo test --release --locked --manifest-path ui/Cargo.toml
+  echo "[4/4] cargo clippy --release --locked --all-targets -- -D warnings"
+  cargo clippy --release --locked --manifest-path ui/Cargo.toml --all-targets -- -D warnings
   echo "[OK] 전체 검증 통과"
 fi

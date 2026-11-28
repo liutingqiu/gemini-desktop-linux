@@ -329,14 +329,21 @@ func LoadOrInit() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if data, err := os.ReadFile(p); err == nil {
+	data, err := os.ReadFile(p)
+	if err == nil {
 		var cfg Config
-		if err := json.Unmarshal(data, &cfg); err == nil {
-			cfg.applyDefaults()
-			return &cfg, nil
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return nil, fmt.Errorf("invalid configuration; original file left unchanged: %w", err)
 		}
+		cfg.applyDefaults()
+		return &cfg, nil
 	}
-	cfg := &Config{}
+	if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("cannot read configuration: %w", err)
+	}
+	// New installations start in chat-only mode. Preserve existing settings.
+	remoteEnabled := false
+	cfg := &Config{RemoteEnabled: &remoteEnabled}
 	cfg.applyDefaults()
 	if err := cfg.Save(); err != nil {
 		return nil, err

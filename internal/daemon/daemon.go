@@ -11,6 +11,7 @@ import (
 
 	"github.com/sam/gemini-remote-linux/internal/auth"
 	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/desktopnotify"
 	"github.com/sam/gemini-remote-linux/internal/localapi"
 	"github.com/sam/gemini-remote-linux/internal/mcp"
 	"github.com/sam/gemini-remote-linux/internal/proto"
@@ -101,7 +102,7 @@ func (d *Daemon) runSession(ctx context.Context, routingKey, routingToken string
 
 // Serve는 데몬 메인 루프를 실행한다.
 func (d *Daemon) Serve(ctx context.Context) error {
-	fmt.Printf("[daemon] 리눅스 원격 제어 데몬 시작 (name=%s)\n", d.cfg.DeviceName)
+	fmt.Printf("[daemon] 리눅스 원격 제어 데몬 시작\n")
 
 	if d.cfg.IsRemoteEnabled() {
 		res, err := d.robinCli.RegisterDevice(ctx)
@@ -109,7 +110,7 @@ func (d *Daemon) Serve(ctx context.Context) error {
 			return fmt.Errorf("초기 RegisterDevice 실패: %w", err)
 		}
 		d.markSynced()
-		fmt.Printf("[daemon] 기기 등록 완료 (surface=%d, delivery_address=%s)\n", res.TargetSurface, res.DeliveryAddress)
+		fmt.Printf("[daemon] 기기 등록 완료 (surface=%d)\n", res.TargetSurface)
 		_ = d.robinCli.ReportClientPresence(ctx)
 	} else {
 		fmt.Printf("[daemon] 원격 제어 비활성화 상태로 시작 (기기 등록 대기)\n")
@@ -190,8 +191,8 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 		}
 	}
 	if ev.ScheduledTaskName != "" {
-		fmt.Printf("[daemon] 예약 작업 완료 알림 수신: %s\n", ev.ScheduledTaskName)
-		notifyDesktop("Gemini 예약 작업", ev.ScheduledTaskName)
+		fmt.Printf("[daemon] 예약 작업 완료 알림 수신\n")
+		desktopnotify.Send(d.cfg.GetLocale(), desktopnotify.ScheduledTask, ev.ScheduledTaskName)
 		d.notifyStatusChanged("scheduled_task:" + ev.ScheduledTaskName)
 	}
 	if ev.IsClientSyncHint {
@@ -210,7 +211,7 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 			return
 		}
 		defer d.releaseSession(ev.SessionRoutingKey, entry.id)
-		fmt.Printf("[daemon] ClientSync 대화방 힌트로 세션 복구 시도 (routing_key=%s, seq=%d)\n", ev.SessionRoutingKey, entry.id)
+		fmt.Printf("[daemon] ClientSync 대화방 힌트로 세션 복구 시도 (seq=%d)\n", entry.id)
 		d.runSessionLoop(ctx, sessionCtx, ev.SessionRoutingKey, entry, "")
 		return
 	}
@@ -220,7 +221,7 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 		return
 	}
 	defer d.releaseSession(ev.SessionRoutingKey, entry.id)
-	fmt.Printf("[daemon] WakeUp 수신 -> 원격 도구 세션 시작 (routing_key=%s, seq=%d)\n", ev.SessionRoutingKey, entry.id)
+	fmt.Printf("[daemon] WakeUp 수신 -> 원격 도구 세션 시작 (seq=%d)\n", entry.id)
 	d.runSessionLoop(ctx, sessionCtx, ev.SessionRoutingKey, entry, ev.RoutingToken)
 }
 
@@ -272,41 +273,25 @@ func (d *Daemon) runSessionLoop(parentCtx, sessionCtx context.Context, routingKe
 
 		if err != nil {
 			if currentToken == "" && !hadToolCall {
-				fmt.Printf("[daemon] 대화방 힌트 세션 종료 (routing_key=%s): %v\n", routingKey, err)
+				fmt.Printf("[daemon] 대화방 힌트 세션 종료: %v\n", err)
 			} else {
-				fmt.Printf("[daemon] 원격 도구 세션 오류 (routing_key=%s): %v\n", routingKey, err)
+				fmt.Printf("[daemon] 원격 도구 세션 오류: %v\n", err)
 			}
 		}
 		if !resumePending {
 			if hadToolCall {
 				if err != nil {
-					notifyDesktop("Gemini 원격 작업 오류", "원격 도구 실행 중 오류가 발생했습니다.")
+					desktopnotify.Send(d.cfg.GetLocale(), desktopnotify.RemoteFailed, "")
 				} else {
-					notifyDesktop("Gemini 원격 작업 완료", "원격 도구 실행이 완료되었습니다.")
+					desktopnotify.Send(d.cfg.GetLocale(), desktopnotify.RemoteFinished, "")
 				}
 				d.notifyStatusChanged("conversations_updated")
 			}
 			return
 		}
-		fmt.Printf("[daemon] 보류된 후속 WakeUp 승계 실행 (routing_key=%s, seq=%d)\n", routingKey, entry.id)
+		fmt.Printf("[daemon] 보류된 후속 WakeUp 승계 실행 (seq=%d)\n", entry.id)
 		currentToken = nextToken
 	}
-}
-
-// notifyDesktop은 notify-send가 설치된 리눅스 데스크톱 환경에 비동기 알림을 표시한다.
-func notifyDesktop(title, body string) {
-	if os.Getenv("GEMINI_DISABLE_NOTIFICATIONS") == "1" {
-		return
-	}
-	bin, err := exec.LookPath("notify-send")
-	if err != nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = exec.CommandContext(ctx, bin, "--app-name=Gemini", title, body).Run()
-	}()
 }
 
 func (d *Daemon) tryStartSessionFromHint(parent context.Context, routingKey string) (context.Context, *sessionEntry, bool) {
@@ -351,10 +336,10 @@ func (d *Daemon) acquireWakeUpSession(parent context.Context, routingKey, routin
 			if routingToken != "" {
 				prev.pendingToken = routingToken
 			}
-			fmt.Printf("[daemon] 활성/핸드셰이크 세션 보호 -> 후속 WakeUp 보류 (routing_key=%s, seq=%d, idle=%v)\n", routingKey, prev.id, prev.isIdle)
+			fmt.Printf("[daemon] 활성/핸드셰이크 세션 보호 -> 후속 WakeUp 보류 (seq=%d, idle=%v)\n", prev.id, prev.isIdle)
 			return nil, nil, false
 		}
-		fmt.Printf("[daemon] 유휴 대기 스트림 교체 -> 새 WakeUp 세션 시작 (routing_key=%s, prev_seq=%d)\n", routingKey, prev.id)
+		fmt.Printf("[daemon] 유휴 대기 스트림 교체 -> 새 WakeUp 세션 시작 (prev_seq=%d)\n", prev.id)
 		prev.cancel()
 	}
 	nextSessionSeq++

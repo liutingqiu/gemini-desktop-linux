@@ -93,7 +93,13 @@ func (c *Client) GetUserProfile(ctx context.Context) (*UserProfile, error) {
 				return
 			}
 			defer resp.Body.Close()
-			body, _ := io.ReadAll(resp.Body)
+			body, err := readBoundedPayload(resp.Body, 1<<20)
+			if err != nil {
+				mu.Lock()
+				firstErr = err
+				mu.Unlock()
+				return
+			}
 			if resp.StatusCode != http.StatusOK {
 				mu.Lock()
 				firstErr = fmt.Errorf("userinfo HTTP %d", resp.StatusCode)
@@ -491,7 +497,7 @@ func (c *Client) StreamQuery(ctx context.Context, params proto.ChatQueryParams, 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := readBoundedPayload(resp.Body, 64<<10)
 		return nil, fmt.Errorf("ProcessQuery HTTP %d: %s", resp.StatusCode, string(raw))
 	}
 

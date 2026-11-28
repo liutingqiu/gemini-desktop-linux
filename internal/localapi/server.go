@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/desktopnotify"
 	"github.com/sam/gemini-remote-linux/internal/proto"
 	"github.com/sam/gemini-remote-linux/internal/robin"
 )
@@ -46,6 +47,8 @@ type Server struct {
 	schedulesCache   ttlCache[[]proto.RemoteSchedule]
 	recommendedCache ttlCache[[]proto.RecommendedSchedule]
 	libraryCache     ttlCache[[]proto.AppArtifact]
+	termsMu          sync.Mutex
+	termsReview      *termsReview
 }
 
 func NewServer(cfg *config.Config, robinCli *robin.Client, sockPath string) *Server {
@@ -56,6 +59,7 @@ func NewServer(cfg *config.Config, robinCli *robin.Client, sockPath string) *Ser
 		store:    newWorkspaceStore(),
 		imgCache: newImageCache(64<<20, 128, 10*time.Minute),
 	}
+	desktopnotify.SetLanguage(s.store.GetPreferences().Language)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /v1/profile", s.handleGetProfile)
@@ -64,6 +68,8 @@ func NewServer(cfg *config.Config, robinCli *robin.Client, sockPath string) *Ser
 	mux.HandleFunc("GET /v1/preferences", s.handleGetPreferences)
 	mux.HandleFunc("PATCH /v1/preferences", s.handlePatchPreferences)
 	mux.HandleFunc("GET /v1/models", s.handleGetModels)
+	mux.HandleFunc("GET /v1/terms", s.handleGetTerms)
+	mux.HandleFunc("POST /v1/terms/accept", s.handleAcceptTerms)
 	mux.HandleFunc("GET /v1/bots", s.handleListBots)
 	mux.HandleFunc("GET /v1/devices", s.handleListDevices)
 	mux.HandleFunc("GET /v1/remote/status", s.handleGetRemoteStatus)
@@ -291,6 +297,7 @@ func (s *Server) handlePatchPreferences(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	desktopnotify.SetLanguage(updated.Language)
 	writeJSON(w, http.StatusOK, updated)
 }
 

@@ -390,6 +390,8 @@ impl App {
                 accent,
                 if loc.is_en() {
                     format!("Running: {tool}")
+                } else if loc.is_zh() {
+                    format!("正在执行：{tool}")
                 } else {
                     format!("실행 중: {tool}")
                 },

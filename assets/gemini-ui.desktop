@@ -2,10 +2,13 @@
 Type=Application
 Version=1.0
 Name=Gemini (Native)
+Name[zh_CN]=Gemini（原生版）
 GenericName=AI Assistant
 GenericName[ko]=AI 어시스턴트
+GenericName[zh_CN]=AI 助手
 Comment=Unofficial Gemini desktop client and remote PC control for Linux
 Comment[ko]=리눅스용 비공식 Gemini 데스크톱 및 원격 PC 제어 앱
+Comment[zh_CN]=Linux 原生 Gemini 社区客户端
 Exec=gemini-ui
 Icon=gemini-ui
 Terminal=false
