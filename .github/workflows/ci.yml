@@ -19,7 +19,6 @@ jobs:
     env:
       CARGO_BUILD_JOBS: 2
       GEMINI_DISABLE_NOTIFICATIONS: 1
-      XDG_CONFIG_HOME: ${{ runner.temp }}/gemini-test-config
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -30,6 +29,8 @@ jobs:
       - name: Select tested Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy && rustup default 1.100.1
       - name: Check regressions
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/gemini-test-config
         run: ./scripts/perf-guard.sh --full
       - name: Build native binaries
         run: go build -trimpath -o gemini-remote ./cmd/gemini-remote && cargo build --release --locked --manifest-path ui/Cargo.toml
